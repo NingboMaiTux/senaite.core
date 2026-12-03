@@ -44,6 +44,7 @@ from senaite.core.catalog import CONTACT_CATALOG
 from senaite.core.catalog import SENAITE_CATALOG
 from senaite.core.catalog import SETUP_CATALOG
 from senaite.core.exportimport.dataimport import SetupDataSetList as SDL
+from senaite.core.exportimport.import_catalogs import INDEXED, index_created_setup_record
 from senaite.core.i18n import translate as t
 from senaite.core.idserver import renameAfterCreation
 from senaite.core.schema.addressfield import BILLING_ADDRESS
@@ -53,7 +54,6 @@ from zope.event import notify
 from zope.interface import implements
 
 UID_CATALOG = "uid_catalog"
-
 
 def get_addresses_from_row(row):
     """Fills the address fields for the specified object if allowed:
@@ -143,7 +143,7 @@ class WorksheetImporter(object):
             logger.info("Loading {0}.{1}: {2}".format(
                 self.dataset_project, self.dataset_name, self.sheetname))
             try:
-                self.Import()
+                return self.Import()
             except IOError:
                 # The importer must omit the files not found inside the server filesystem (bika/lims/setupdata/test/
                 # if the file is loaded from 'select existing file' or bika/lims/setupdata/uploaded if it's loaded from
@@ -154,6 +154,7 @@ class WorksheetImporter(object):
                                                           "The files weren't uploaded into the system.")
         else:
             logger.info("No records found: '{0}'".format(self.sheetname))
+            return INDEXED
 
     def get_rows(self, startrow=3, worksheet=None):
         """Returns a generator for all rows in a sheet.
@@ -733,8 +734,10 @@ class Container_Types(WorksheetImporter):
             if not title:
                 continue
 
-            api.create(container, "ContainerType",
-                       title=title, description=row.get("description"))
+            obj = api.create(container, "ContainerType",
+                             title=title, description=row.get("description"))
+            index_created_setup_record(self.context, obj)
+        return INDEXED
 
 
 class Preservations(WorksheetImporter):
@@ -770,12 +773,12 @@ class Containers(WorksheetImporter):
                 containertype = self.get_object(
                     bsc, "ContainerType", container_type_title)
 
-            api.create(container, "SampleContainer",
-                       title=title,
-                       description=description,
-                       capacity=capacity,
-                       pre_preserved=pre_preserved,
-                       containertype=containertype)
+            obj = api.create(container, "SampleContainer",
+                             title=title, description=description,
+                             capacity=capacity, pre_preserved=pre_preserved,
+                             containertype=containertype)
+            index_created_setup_record(self.context, obj)
+        return INDEXED
 
 
 class Suppliers(WorksheetImporter):
@@ -1323,18 +1326,20 @@ class Storage_Locations(WorksheetImporter):
             if not address:
                 continue
 
-            api.create(container, "StorageLocation",
-                       title=address,
-                       SiteTitle=row.get('SiteTitle'),
-                       SiteCode=row.get('SiteCode'),
-                       SiteDescription=row.get('SiteDescription'),
-                       LocationTitle=row.get('LocationTitle'),
-                       LocationCode=row.get('LocationCode'),
-                       LocationDescription=row.get('LocationDescription'),
-                       LocationType=row.get('LocationType'),
-                       ShelfTitle=row.get('ShelfTitle'),
-                       ShelfCode=row.get('ShelfCode'),
-                       ShelfDescription=row.get('ShelfDescription'))
+            obj = api.create(container, "StorageLocation",
+                             title=address,
+                             SiteTitle=row.get('SiteTitle'),
+                             SiteCode=row.get('SiteCode'),
+                             SiteDescription=row.get('SiteDescription'),
+                             LocationTitle=row.get('LocationTitle'),
+                             LocationCode=row.get('LocationCode'),
+                             LocationDescription=row.get('LocationDescription'),
+                             LocationType=row.get('LocationType'),
+                             ShelfTitle=row.get('ShelfTitle'),
+                             ShelfCode=row.get('ShelfCode'),
+                             ShelfDescription=row.get('ShelfDescription'))
+            index_created_setup_record(self.context, obj)
+        return INDEXED
 
 
 class Sample_Conditions(WorksheetImporter):
