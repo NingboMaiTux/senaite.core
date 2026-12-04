@@ -34,6 +34,7 @@ from senaite.core.exportimport import instruments
 from senaite.core.exportimport.instruments import \
     get_instrument_import_interfaces
 from senaite.core.exportimport.load_setup_data import LoadSetupData
+from senaite.core.exportimport.import_lock import SetupImportBusy
 from senaite.core.p3compat import cmp
 from zope.component import getAdapters
 from zope.interface import implements
@@ -105,7 +106,11 @@ class ImportView(BrowserView):
             if "setupfile" in self.request.form or \
                "setupexisting" in self.request.form:
                 lsd = LoadSetupData(self.context, self.request)
-                return lsd()
+                try:
+                    return lsd()
+                except SetupImportBusy as exc:
+                    self.request.RESPONSE.setStatus(409)
+                    return str(exc)
             else:
                 interface = self.request.get("exim")
                 exim = instruments.getExim(interface)
