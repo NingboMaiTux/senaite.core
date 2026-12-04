@@ -18,8 +18,10 @@
 # Copyright 2018-2025 by it's authors.
 # Some rights reserved, see README and LICENSE.
 
+# 用户页、组页上不显示的角色列。
+# Client 不在此列：两个页面都要显示它。
+# 这里隐藏的角色，在两个页面保存时会原样保留，见 browser/usergroup/role_preserve.py
 HIDDEN_ROLES = [
-    "Client",
     "ClientGuest",
     "Contributor",
     "Editor",

@@ -24,6 +24,8 @@ from Products.CMFPlone.controlpanel.browser.usergroups_groupsoverview import \
     GroupsOverviewControlPanel as BaseView
 from senaite.core.browser.usergroup.group_status import is_group_disabled
 from senaite.core.browser.usergroup.group_status import set_group_disabled
+from senaite.core.browser.usergroup.role_preserve import get_direct_roles
+from senaite.core.browser.usergroup.role_preserve import merge_roles
 from senaite.core.config.roles import HIDDEN_ROLES
 
 
@@ -57,6 +59,17 @@ class GroupsOverviewControlPanel(BaseView):
                 continue
             set_group_disabled(
                 group_id, bool(getattr(group, "disabled", None)))
+
+        # 中文注释：原生保存用表单整体覆盖组的角色，页面上看不见的角色
+        # 会被清空。这里先把它们并回表单：可见列按勾选写，不可见列保持原值。
+        visible = self.portal_roles
+        for group_id in (groups or []):
+            key = "group_" + group_id
+            submitted = self.request.form.get(key) or []
+            if not isinstance(submitted, (list, tuple)):
+                submitted = [submitted]
+            self.request.form[key] = merge_roles(
+                submitted, get_direct_roles(group_id), visible)
 
         # 即使有人手工伪造 delete:list 提交，也不再执行物理删除。
         return super(GroupsOverviewControlPanel, self).manageGroup(groups, [])

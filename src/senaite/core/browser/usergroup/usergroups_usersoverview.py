@@ -26,6 +26,9 @@ from Products.CMFPlone.controlpanel.browser.usergroups_usersoverview import \
     UsersOverviewControlPanel as BaseView
 from senaite.core.browser.user.account_status import is_account_disabled
 from senaite.core.browser.user.account_status import set_account_disabled
+from senaite.core.browser.usergroup.role_preserve import get_direct_roles
+from senaite.core.browser.usergroup.role_preserve import get_inherited_roles
+from senaite.core.browser.usergroup.role_preserve import merge_roles
 from senaite.core import logger
 from senaite.core.catalog import CLIENT_CATALOG
 from senaite.core.config.roles import HIDDEN_ROLES
@@ -159,6 +162,21 @@ class UsersOverviewControlPanel(BaseView):
             if not user_id:
                 continue
             set_account_disabled(user_id, bool(getattr(user, "disabled", None)))
+
+        # 中文注释：原生保存用表单整体覆盖用户的直接角色，页面上看不见的
+        # 角色会被清空。这里先把它们并回记录：可见列按勾选写，不可见列
+        # 保持原值；从组继承来的角色也保持原值，不固化成用户的直接分配。
+        visible = self.portal_roles
+        for user in (users or []):
+            user_id = getattr(user, "id", None)
+            if not user_id:
+                continue
+            submitted = user.get("roles", []) or []
+            if not isinstance(submitted, (list, tuple)):
+                submitted = [submitted]
+            user.roles = merge_roles(
+                submitted, get_direct_roles(user_id), visible,
+                get_inherited_roles(user_id))
 
         # 即使有人手工伪造 delete:list 提交，也不再执行物理删除。
         return super(UsersOverviewControlPanel, self).manageUser(
