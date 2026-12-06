@@ -33,6 +33,7 @@ from senaite.core import logger
 from senaite.core.browser.form.adapters import EditFormAdapterBase
 from senaite.core.exportimport import instruments
 from senaite.core.exportimport.load_setup_data import LoadSetupData
+from senaite.core.exportimport.import_lock import SetupImportBusy
 
 
 class EditForm(EditFormAdapterBase):
@@ -60,6 +61,10 @@ class EditForm(EditFormAdapterBase):
     def handle_data_import(self):
         try:
             LoadSetupData(self.context, self.request)()
+        except SetupImportBusy:
+            self.add_status_message(message=_("A setup data import is already running."),
+                                    level="warning", flush=True)
+            return False
         except Exception:
             tb = traceback.format_exc()
             self.add_status_message(

@@ -18,8 +18,8 @@
 # Copyright 2018-2025 by it's authors.
 # Some rights reserved, see README and LICENSE.
 
-import tempfile
 import traceback
+from io import BytesIO
 
 import transaction
 from bika.lims import PMF
@@ -29,7 +29,9 @@ from bika.lims.browser import BrowserView
 from bika.lims.interfaces import ISetupDataImporter
 from openpyxl import load_workbook
 from pkg_resources import resource_filename
-from Products.CMFCore.utils import getToolByName
+from Products.CMFCore.indexing import processQueue
+from senaite.core.exportimport.import_catalogs import INDEXED, refresh_import_catalogs
+from senaite.core.exportimport.import_lock import lock_import_transaction
 from zope.component import getAdapters
 from zope.component.hooks import getSite
 
@@ -109,6 +111,13 @@ class LoadSetupData(BrowserView):
         return len(unsolved)
 
     def __call__(self):
+        # A publisher retry would repeat every adapter and all catalog work.
+        self.request.retry_max_count = 0
+        lock_import_transaction(getSite())
+        return self.load()
+
+    def load(self):
+        """Run with the site's import lock already held."""
         form = self.request.form
         portal = getSite()
         workbook = None
@@ -129,10 +138,11 @@ class LoadSetupData(BrowserView):
 
         elif "setupfile" in form and "file" in form and form["file"] and "projectname" in form and form["projectname"]:
             self.dataset_project = form["projectname"]
-            tmp = tempfile.mktemp(suffix=".xlsx")
-            file_content = form["file"].read()
-            open(tmp, "wb").write(file_content)
-            workbook = load_workbook(filename=tmp)  # , use_iterators=True)
+            source = form["file"]
+            if not hasattr(source, "seek"):
+                source = BytesIO(source.read())
+            source.seek(0)
+            workbook = load_workbook(filename=source)
             self.dataset_name = "uploaded"
 
         if not workbook:
@@ -144,18 +154,22 @@ class LoadSetupData(BrowserView):
         adapters = [[name, adapter]
                     for name, adapter
                     in list(getAdapters((self.context, ), ISetupDataImporter))]
+        reconcile = False
         for sheetname in workbook.sheetnames:
             transaction.savepoint()
             ad_name = sheetname.replace(" ", "_")
             if ad_name in [a[0] for a in adapters]:
                 adapter = [a[1] for a in adapters if a[0] == ad_name][0]
-                adapter(self, workbook, self.dataset_project, self.dataset_name)
+                result = adapter(self, workbook, self.dataset_project, self.dataset_name)
+                reconcile |= result is not INDEXED
                 adapters = [a for a in adapters if a[0] != ad_name]
         for name, adapter in adapters:
             transaction.savepoint()
-            adapter(self, workbook, self.dataset_project, self.dataset_name)
+            result = adapter(self, workbook, self.dataset_project, self.dataset_name)
+            reconcile |= result is not INDEXED
 
         check = len(self.deferred)
+        reconcile |= bool(check)
         while len(self.deferred) > 0:
             new = self.solve_deferred()
             logger.info("solved %s of %s deferred references" % (
@@ -165,12 +179,7 @@ class LoadSetupData(BrowserView):
                     len(self.deferred), self.deferred))
             check = new
 
-        logger.info("Rebuilding senaite_catalog_setup")
-        bsc = getToolByName(self.context, 'senaite_catalog_setup')
-        bsc.clearFindAndRebuild()
-        logger.info("Rebuilding senaite_catalog")
-        bc = getToolByName(self.context, 'senaite_catalog')
-        bc.clearFindAndRebuild()
-        logger.info("Rebuilding senaite_catalog_analysis")
-        bac = getToolByName(self.context, 'senaite_catalog_analysis')
-        bac.clearFindAndRebuild()
+        if reconcile:
+            refresh_import_catalogs(portal)
+        else:
+            processQueue()
