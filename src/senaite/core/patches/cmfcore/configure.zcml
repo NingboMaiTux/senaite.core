@@ -28,9 +28,13 @@
       replacement=".portal_catalog_processor.reindex"
       />
 
-  <!-- Patch `Products.CMFCore.indexing.QueueTM.before_commit` -->
+  <!-- Patch `Products.CMFCore.indexing.QueueTM.before_commit`
+
+       NOTE: importing `.queue_tm` also replaces the module-global
+             `Products.CMFCore.indexing.processing` set with a per-thread
+             registry, see README.md -->
   <monkey:patch
-      description="Patch QueueTM.before_commit to add re-entrancy guard"
+      description="Patch QueueTM.before_commit to add a per-thread re-entrancy guard"
       class="Products.CMFCore.indexing.QueueTM"
       original="before_commit"
       replacement=".queue_tm.before_commit"
