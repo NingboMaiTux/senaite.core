@@ -37,6 +37,53 @@ which need the schema the missing type would have named. The rename queues a
 fresh index request once the object is back in its container.
 
 
+## Indexing Queue
+
+The module `queue_tm` contains a patch for the class
+`Products.CMFCore.indexing.QueueTM`, the transaction hook that processes the
+indexing queue right before a transaction is committed, and a replacement for
+the module-global `Products.CMFCore.indexing.processing`.
+
+### Patches
+
+The following methods are patched:
+
+- `before_commit`
+
+In addition, importing the module replaces `Products.CMFCore.indexing.processing`
+(a plain `set`) with an instance of `ThreadLocalProcessing`.
+
+### Reason
+
+`before_commit` processes the queue without registering it in `processing`.
+A catalog search issued by a processor while the queue is processed then
+flushes the same queue again through `processQueue`, which indexes objects
+twice and can raise UUIDIndex errors. The patch registers the queue for the
+duration of the processing.
+
+The registry has to be per thread. `getQueue()` returns the same
+`threading.local` object in every thread, so a module-global `set` cannot
+tell the threads apart. With it, a transaction that was committed while
+another thread of the same process was processing its queue (in its own
+commit, or in the auto-flush before a catalog search) skipped the processing
+and cleared its pending operations: the commit succeeded without an error,
+the objects were stored, but they were missing from the catalogs or kept an
+outdated state there. It only took two overlapping requests in one instance.
+
+### Notes
+
+`processQueue` is not patched, because other modules import the function by
+name. It looks up `processing` in its module on each call instead, which is
+why the registry is replaced there. This also keeps a thread from skipping
+its auto-flush while another thread processes its own queue.
+
+A re-entrant `before_commit` returns without clearing the queue: the pending
+operations belong to the call further up the stack.
+
+The test `test_index_queue_thread_guard` covers the cases above with the
+real queue of CMFCore and several threads.
+
+
 ## Workflow Tool
 
 The modules `workflowtool` contains patches for the class `Products.CMFCore.WorkflowTool.WorkflowTool`,
