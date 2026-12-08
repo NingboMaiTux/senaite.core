@@ -33,11 +33,31 @@ only exists within the transaction that creates the object:
 The subscriber itself skips the objects created through portal_factory for
 the same reason.
 
-The patch does not record automatic redirects from a path that contains a
-temporary ID. Manual redirects, e.g. those added in the control panel, are
-recorded as before.
+The patch does not record the redirect the subscriber reports when:
+
+- the old path contains a temporary ID, and
+- the object at the new path is created by the current transaction, i.e. it
+  has never been committed, and
+- no redirect leads to the old path
+
+All other redirects are recorded as before.
 
 ### Notes
+
+An object may keep an ID that looks like a temporary one, e.g. when it is
+created with such an ID and not renamed. Once it is committed, it is handled
+like any other object: a redirect is recorded when the object, or an object
+inside of it, is renamed or moved.
+
+Whether an object is new is told from the state it has in memory: an object
+has no serial until the transaction that creates it is committed, with or
+without savepoints in between. The redirect is recorded whenever this cannot
+be told, i.e. when there is no object at the new path inside the current site
+or when the object is not loaded.
+
+The subscriber passes the paths only. Redirects that are flagged as manual or
+come with their date are recorded as they are, e.g. those added or uploaded
+in the control panel.
 
 A redirect that was recorded with a temporary path as its target is still
 followed up when the object gets its final ID.

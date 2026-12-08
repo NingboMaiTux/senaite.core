@@ -23,11 +23,12 @@
 `senaite.core.patches.redirector.storage`
 
 Objects are created with a temporary ID and renamed right afterwards. The
-rename must not leave redirects from the temporary path behind.
+rename must not leave redirects from the temporary path behind, while the
+redirects of objects that were committed before are recorded as ever.
 
 The tests run the real storage and the real subscriber of plone.app.redirector
-against stand-ins for the content. They need neither a site nor a database,
-e.g. with the interpreter of an instance:
+against folders of a real ZODB (in memory). They need no site, e.g. with the
+interpreter of an instance:
 
     cd src/senaite/core/tests
     interpreter -m unittest discover -p "test_redirector_temporary_ids.py" -v
@@ -43,21 +44,30 @@ import unittest
 
 try:
     import bika.lims.api  # noqa: the patch imports the pattern of the IDs
+    import transaction
+    import ZODB
+    from Acquisition import aq_base
+    from DateTime import DateTime
     from OFS.Folder import Folder
     from plone.app.redirector import subscribers
     from plone.app.redirector.storage import RedirectionStorage
+    from ZODB.DemoStorage import DemoStorage
+    from ZODB.utils import z64
+    from zope.component import getGlobalSiteManager
+    from zope.component import hooks
+    from zope.component.persistentregistry import PersistentComponents
     from zope.lifecycleevent import ObjectMovedEvent
 except ImportError:  # pragma: no cover
     # plain Python without the SENAITE stack
     RedirectionStorage = None
-    Folder = object
 
 PATCH_PATH = os.path.abspath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     os.pardir, "patches", "redirector", "storage.py"))
 
-# an ID as `bika.lims.utils.tmpID` generates it
+# IDs as `bika.lims.utils.tmpID` generates them
 TMP_ID = "0123456789abcdef0123456789abcdef"
+TMP_ID_2 = "fedcba9876543210fedcba9876543210"
 
 CLIENT = "/lims/clients/client-1"
 
@@ -92,10 +102,18 @@ class PloneUtils(object):
         return False
 
 
+class ComponentSite(object):
+    """Stand-in for a site that only provides its component registry
+    """
+
+    def getSiteManager(self):
+        return getGlobalSiteManager()
+
+
 @unittest.skipIf(
     RedirectionStorage is None, "The SENAITE stack is not available")
 class TestRedirectorTemporaryIds(unittest.TestCase):
-    """Renaming an object from its temporary ID must not record redirects
+    """Renaming a new object from its temporary ID must not record redirects
     """
 
     def setUp(self):
@@ -110,18 +128,77 @@ class TestRedirectorTemporaryIds(unittest.TestCase):
         RedirectionStorage._old_add = unpatched(RedirectionStorage, "add")
         RedirectionStorage.add = self.patch.add
 
-        # the subscriber shall only know our storage
+        # the subscriber shall only know our storage and our tool
         self.storage = RedirectionStorage()
-        self.saved_query_utility = subscribers.queryUtility
+        self.saved_subscribers = dict(
+            (name, getattr(subscribers, name))
+            for name in ("queryUtility", "getToolByName"))
         subscribers.queryUtility = lambda *args, **kw: self.storage
+        subscribers.getToolByName = lambda *args, **kw: PloneUtils()
+
+        # a database that holds a site with a client
+        transaction.abort()
+        self.db = ZODB.DB(DemoStorage())
+        self.conn = self.db.open()
+        self.connections = [self.conn]
+        app = Folder("")
+        self.conn.root()["app"] = app
+        self.create(app, "lims", "clients", "client-1")
+        app.lims.setSiteManager(PersistentComponents(
+            "lims", bases=(getGlobalSiteManager(), )))
+        transaction.commit()
+        self.portal = app.lims
+        self.client = self.portal.clients._getOb("client-1")
+        self.saved_site = hooks.getSite()
+        hooks.setSite(self.portal)
 
     def tearDown(self):
-        subscribers.queryUtility = self.saved_query_utility
+        transaction.abort()
+        hooks.setSite(self.saved_site)
+        for conn in self.connections:
+            conn.close()
+        self.db.close()
+        for name, value in self.saved_subscribers.items():
+            setattr(subscribers, name, value)
         for name in ("add", "_old_add"):
             if name in self.saved:
                 setattr(RedirectionStorage, name, self.saved[name])
             else:
                 delattr(RedirectionStorage, name)
+
+    def create(self, container, *ids):
+        """Creates a folder for each ID, each one inside the previous one
+        """
+        created = []
+        for name in ids:
+            container._setOb(name, Folder(name))
+            container = container._getOb(name)
+            created.append(container)
+        return created
+
+    def rename(self, container, old_id, new_id, contents=()):
+        """Renames the object as `manage_renameObject` does and notifies the
+        subscriber for the object and for the given objects it contains
+        """
+        obj = aq_base(container._getOb(old_id))
+        container._delOb(old_id)
+        obj._setId(new_id)
+        container._setOb(new_id, obj)
+        obj = container._getOb(new_id)
+        event = ObjectMovedEvent(obj, container, old_id, container, new_id)
+        subscribers.objectMoved(obj, event)
+        # the event is dispatched to the contents of the moved object
+        for name in contents:
+            subscribers.objectMoved(obj._getOb(name), event)
+        return obj
+
+    def other_connection(self):
+        """Returns the site as another connection gets it: the objects are
+        not loaded yet
+        """
+        conn = self.db.open(transaction.TransactionManager())
+        self.connections.append(conn)
+        return conn.root()["app"].lims
 
     def test_has_temporary_id(self):
         has_temporary_id = self.patch.has_temporary_id
@@ -137,17 +214,108 @@ class TestRedirectorTemporaryIds(unittest.TestCase):
         self.assertFalse(has_temporary_id(CLIENT + "/" + TMP_ID.upper()))
         self.assertFalse(has_temporary_id(""))
 
-    def test_rename_from_temporary_id_is_not_recorded(self):
+    def test_get_object(self):
+        get_object = self.patch.get_object
+        sample, analysis = self.create(self.client, "SMP-0001", "Ca")
+        self.assertIs(
+            aq_base(get_object(CLIENT + "/SMP-0001")), aq_base(sample))
+        self.assertIs(
+            aq_base(get_object(CLIENT + "/SMP-0001/Ca")), aq_base(analysis))
+        self.assertIs(aq_base(get_object(CLIENT)), aq_base(self.client))
+        # no such object
+        self.assertIsNone(get_object(CLIENT + "/SMP-0002"))
+        self.assertIsNone(get_object(CLIENT + "/SMP-0002/Ca"))
+        self.assertIsNone(get_object(CLIENT + "/SMP-0001/Ca/"))
+        self.assertIsNone(get_object(CLIENT + "//SMP-0001"))
+        # attributes of a container are not its contents
+        self.assertIsNone(get_object(CLIENT + "/SMP-0001/title/Ca"))
+        self.assertIsNone(get_object(CLIENT + "/_p_jar"))
+        # only the contents of the current site are looked at
+        self.assertIsNone(get_object("/lims"))
+        self.assertIsNone(get_object("/lims2/clients/client-1/SMP-0001"))
+        self.assertIsNone(get_object("/limz/clients/client-1/SMP-0001"))
+        self.assertIsNone(get_object("clients/client-1/SMP-0001"))
+        self.assertIsNone(get_object(""))
+        # no current site, or one that is not part of the object tree
+        hooks.setSite(None)
+        self.assertIsNone(get_object(CLIENT + "/SMP-0001"))
+        hooks.setSite(ComponentSite())
+        self.assertIsNone(get_object(CLIENT + "/SMP-0001"))
+
+    def test_is_new(self):
+        is_new = self.patch.is_new
+        sample = self.create(self.client, "SMP-0001")[0]
+        self.assertIsNone(aq_base(sample)._p_oid)
+        self.assertTrue(is_new(sample))
+        # a savepoint stores the object, but does not commit it
+        transaction.savepoint(optimistic=True)
+        self.assertIsNotNone(aq_base(sample)._p_oid)
+        self.assertTrue(is_new(sample))
+        sample.title = "Changed after the savepoint"
+        self.assertTrue(is_new(sample))
+        transaction.commit()
+        self.assertFalse(is_new(sample))
+        sample.title = "Changed after the commit"
+        self.assertFalse(is_new(sample))
+        transaction.savepoint(optimistic=True)
+        self.assertFalse(is_new(sample))
+        transaction.abort()
+        self.assertFalse(is_new(sample))
+
+    def test_is_new_knows_objects_added_to_the_connection(self):
+        """Building a key reference for the intid of a new object adds the
+        object to the connection
+        """
+        is_new = self.patch.is_new
+        sample = self.create(self.client, "SMP-0001")[0]
+        self.conn.add(aq_base(sample))
+        self.assertIsNotNone(aq_base(sample)._p_oid)
+        self.assertTrue(is_new(sample))
+
+    def test_is_new_refuses_what_is_not_stored(self):
+        is_new = self.patch.is_new
+        self.assertFalse(is_new(None))
+        self.assertFalse(is_new(object()))
+        self.assertFalse(is_new(PloneUtils()))
+        self.assertFalse(is_new(self.client.getId))
+        self.assertFalse(is_new(self.client))
+
+    def test_is_new_does_not_load_ghosts(self):
+        """An object that is not loaded yet has no serial either
+        """
+        is_new = self.patch.is_new
+        self.create(self.client, "SMP-0001")
+        transaction.commit()
+        client = self.other_connection().clients._getOb("client-1")
+        sample = aq_base(client._getOb("SMP-0001"))
+        self.assertIsNone(sample._p_changed)
+        self.assertEqual(sample._p_serial, z64)
+        self.assertFalse(is_new(sample))
+        self.assertIsNone(sample._p_changed)
+
+    def test_rename_after_creation_is_not_recorded(self):
         old = CLIENT + "/" + TMP_ID
         new = CLIENT + "/SMP-0001"
+        self.create(self.client, "SMP-0001")
         self.storage.add(old, new)
         self.assertEqual(len(self.storage), 0)
         self.assertIsNone(self.storage.get(old))
         self.assertEqual(self.storage.redirects(new), [])
 
-    def test_contents_of_renamed_object_are_not_recorded(self):
+    def test_rename_after_savepoint_is_not_recorded(self):
+        """`renameAfterCreation` does a savepoint before it renames
+        """
+        old = CLIENT + "/" + TMP_ID
+        new = CLIENT + "/SMP-0001"
+        self.create(self.client, "SMP-0001")
+        transaction.savepoint(optimistic=True)
+        self.storage.add(old, new)
+        self.assertEqual(len(self.storage), 0)
+
+    def test_contents_of_new_object_are_not_recorded(self):
         old = CLIENT + "/" + TMP_ID + "/Ca"
         new = CLIENT + "/SMP-0001/Ca"
+        self.create(self.client, "SMP-0001", "Ca")
         self.storage.add(old, new)
         self.assertEqual(len(self.storage), 0)
         self.assertEqual(self.storage.redirects(new), [])
@@ -155,26 +323,135 @@ class TestRedirectorTemporaryIds(unittest.TestCase):
     def test_regular_rename_is_recorded(self):
         old = CLIENT + "/SMP-0001"
         new = CLIENT + "/SMP-0002"
+        self.create(self.client, "SMP-0002")
+        transaction.commit()
         self.storage.add(old, new)
         self.assertEqual(self.storage.get(old), new)
         self.assertEqual(self.storage.redirects(new), [old])
         self.assertFalse(self.storage.get_full(old)[2])
+
+    def test_regular_rename_of_new_object_is_recorded(self):
+        """Only the renames from a temporary ID are left out
+        """
+        old = CLIENT + "/SMP-0001"
+        new = CLIENT + "/SMP-0002"
+        self.create(self.client, "SMP-0002")
+        self.storage.add(old, new)
+        self.assertEqual(self.storage.get(old), new)
+
+    def test_rename_of_stored_object_is_recorded(self):
+        """An object may keep an ID that looks like a temporary one. Once it
+        is committed, its path can be linked to like any other
+        """
+        old = CLIENT + "/" + TMP_ID
+        new = CLIENT + "/SMP-0001"
+        sample = self.create(self.client, "SMP-0001")[0]
+        transaction.commit()
+        self.storage.add(old, new)
+        self.assertEqual(self.storage.get(old), new)
+        self.assertFalse(self.storage.get_full(old)[2])
+        # also when the object is changed and stored by a savepoint
+        other = CLIENT + "/" + TMP_ID_2
+        sample.title = "Changed"
+        transaction.savepoint(optimistic=True)
+        self.storage.add(other, new)
+        self.assertEqual(self.storage.get(other), new)
+
+    def test_contents_of_stored_object_are_recorded(self):
+        """The same for the objects inside of such an object
+        """
+        parent = CLIENT + "/" + TMP_ID
+        self.create(self.client, TMP_ID, "Ca-2")
+        transaction.commit()
+        self.storage.add(parent + "/Ca", parent + "/Ca-2")
+        self.assertEqual(self.storage.get(parent + "/Ca"), parent + "/Ca-2")
+        # an object that is created inside of it is a new object
+        self.create(self.client._getOb(TMP_ID), "Mg")
+        self.storage.add(parent + "/" + TMP_ID_2, parent + "/Mg")
+        self.assertIsNone(self.storage.get(parent + "/" + TMP_ID_2))
+        self.assertEqual(len(self.storage), 1)
+
+    def test_stored_object_that_is_not_loaded_is_recorded(self):
+        """The state of a ghost is not known, it is not taken for new
+        """
+        old = CLIENT + "/" + TMP_ID
+        new = CLIENT + "/SMP-0001"
+        self.create(self.client, "SMP-0001")
+        transaction.commit()
+        hooks.setSite(self.other_connection())
+        self.storage.add(old, new)
+        self.assertEqual(self.storage.get(old), new)
+
+    def test_unknown_target_is_recorded(self):
+        """What cannot be told to be a new object is recorded
+        """
+        old = CLIENT + "/" + TMP_ID
+        self.create(self.client, "SMP-0001")
+        # no object at the new path
+        new = CLIENT + "/SMP-0002"
+        self.storage.add(old, new)
+        self.assertEqual(self.storage.get(old), new)
+        # the new path is not inside the current site
+        new = "/limz/clients/client-1/SMP-0001"
+        self.storage.add(old, new)
+        self.assertEqual(self.storage.get(old), new)
+        # no current site
+        new = CLIENT + "/SMP-0001"
+        hooks.setSite(None)
+        self.storage.add(old, new)
+        self.assertEqual(self.storage.get(old), new)
 
     def test_manual_redirect_is_recorded(self):
         """What a user asks for is recorded, whatever the path looks like
         """
         old = "/lims/" + TMP_ID
         new = CLIENT + "/SMP-0001"
+        self.create(self.client, "SMP-0001")
         self.storage.add(old, new, manual=True)
         self.assertEqual(self.storage.get(old), new)
         self.assertTrue(self.storage.get_full(old)[2])
 
-    def test_bulk_update_is_recorded(self):
-        """Redirects that are uploaded are manual ones
+    def test_redirect_with_date_is_recorded(self):
+        """The subscriber does not pass a date: a redirect that comes with
+        one is asked for by somebody else
         """
         old = "/lims/" + TMP_ID
         new = CLIENT + "/SMP-0001"
-        self.storage.update({old: new})
+        self.create(self.client, "SMP-0001")
+        self.storage.add(old, new, now=DateTime())
+        self.assertEqual(self.storage.get(old), new)
+        self.assertFalse(self.storage.get_full(old)[2])
+
+    def test_bulk_update_is_recorded(self):
+        """Redirects that are uploaded are recorded: the manual ones as well
+        as the automatic ones of an export, with or without their date
+        """
+        new = CLIENT + "/SMP-0001"
+        self.create(self.client, "SMP-0001")
+        manual = "/lims/" + TMP_ID
+        automatic = "/lims/" + TMP_ID_2
+        dated = "/lims/" + TMP_ID[::-1]
+        date = DateTime("2020/01/01")
+        self.storage.update({manual: new})
+        self.storage.update({
+            automatic: (new, None, False),
+            dated: (new, date, False),
+        })
+        self.assertEqual(self.storage.get(manual), new)
+        self.assertTrue(self.storage.get_full(manual)[2])
+        self.assertEqual(self.storage.get(automatic), new)
+        self.assertFalse(self.storage.get_full(automatic)[2])
+        self.assertEqual(self.storage.get(dated), new)
+        self.assertEqual(self.storage.get_full(dated)[1], date)
+        self.assertFalse(self.storage.get_full(dated)[2])
+
+    def test_item_assignment_is_recorded(self):
+        """`__setitem__` is an alias of the original method
+        """
+        old = "/lims/" + TMP_ID
+        new = CLIENT + "/SMP-0001"
+        self.create(self.client, "SMP-0001")
+        self.storage[old] = new
         self.assertEqual(self.storage.get(old), new)
 
     def test_redirects_to_temporary_path_are_followed_up(self):
@@ -184,45 +461,66 @@ class TestRedirectorTemporaryIds(unittest.TestCase):
         first = "/lims/batches/B-001/Ca"
         temporary = CLIENT + "/" + TMP_ID + "/Ca"
         final = CLIENT + "/SMP-0001/Ca"
+        self.create(self.client, "SMP-0001", "Ca")
         self.storage.add(first, temporary)
         self.assertEqual(self.storage.get(first), temporary)
         self.storage.add(temporary, final)
         self.assertEqual(self.storage.get(first), final)
 
-    def make_sample(self, sample_id):
-        """Returns the client, a sample and one analysis of it
-        """
-        app = Folder("")
-        app.plone_utils = PloneUtils()
-        path = [app]
-        for name in ("lims", "clients", "client-1", sample_id, "Ca"):
-            path[-1]._setOb(name, Folder(name))
-            path.append(path[-1]._getOb(name))
-        return path[-3:]
-
-    def test_subscriber_does_not_record_rename_from_temporary_id(self):
+    def test_subscriber_does_not_record_rename_after_creation(self):
         """The rename `renameAfterCreation` does with a new sample and the
         analyses it already contains
         """
-        client, sample, analysis = self.make_sample("SMP-0001")
-        event = ObjectMovedEvent(sample, client, TMP_ID, client, "SMP-0001")
-        subscribers.objectMoved(sample, event)
-        # the event is dispatched to the contents of the moved object
-        subscribers.objectMoved(analysis, event)
+        self.create(self.client, TMP_ID, "Ca")
+        transaction.savepoint(optimistic=True)
+        self.rename(self.client, TMP_ID, "SMP-0001", contents=("Ca", ))
+        self.assertEqual(len(self.storage), 0)
+        # the same in the next transaction, and without a savepoint
+        transaction.commit()
+        self.create(self.client, TMP_ID, "Ca")
+        self.rename(self.client, TMP_ID, "SMP-0002", contents=("Ca", ))
         self.assertEqual(len(self.storage), 0)
 
     def test_subscriber_records_regular_rename(self):
-        client, sample, analysis = self.make_sample("SMP-0002")
-        event = ObjectMovedEvent(
-            sample, client, "SMP-0001", client, "SMP-0002")
-        subscribers.objectMoved(sample, event)
-        subscribers.objectMoved(analysis, event)
+        self.create(self.client, "SMP-0001", "Ca")
+        transaction.commit()
+        self.rename(self.client, "SMP-0001", "SMP-0002", contents=("Ca", ))
         self.assertEqual(
             self.storage.get(CLIENT + "/SMP-0001"), CLIENT + "/SMP-0002")
         self.assertEqual(
             self.storage.get(CLIENT + "/SMP-0001/Ca"),
             CLIENT + "/SMP-0002/Ca")
         self.assertEqual(len(self.storage), 2)
+
+    def test_subscriber_records_regular_rename_of_new_object(self):
+        self.create(self.client, "SMP-0001", "Ca")
+        self.rename(self.client, "SMP-0001", "SMP-0002", contents=("Ca", ))
+        self.assertEqual(len(self.storage), 2)
+
+    def test_subscriber_records_rename_of_stored_object(self):
+        """An object that kept the ID it was created with is renamed by a
+        later transaction
+        """
+        self.create(self.client, TMP_ID, "Ca")
+        transaction.commit()
+        self.rename(self.client, TMP_ID, "SMP-0001", contents=("Ca", ))
+        self.assertEqual(
+            self.storage.get(CLIENT + "/" + TMP_ID), CLIENT + "/SMP-0001")
+        self.assertEqual(
+            self.storage.get(CLIENT + "/" + TMP_ID + "/Ca"),
+            CLIENT + "/SMP-0001/Ca")
+        self.assertEqual(len(self.storage), 2)
+
+    def test_subscriber_records_rename_inside_stored_object(self):
+        """The contents of an object that kept the ID it was created with
+        """
+        parent = self.create(self.client, TMP_ID, "Ca")[0]
+        transaction.commit()
+        self.rename(parent, "Ca", "Ca-2")
+        self.assertEqual(
+            self.storage.get(CLIENT + "/" + TMP_ID + "/Ca"),
+            CLIENT + "/" + TMP_ID + "/Ca-2")
+        self.assertEqual(len(self.storage), 1)
 
 
 def test_suite():
