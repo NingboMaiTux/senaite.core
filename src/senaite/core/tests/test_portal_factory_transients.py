@@ -78,6 +78,7 @@ CORE_PATH = os.path.abspath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)), os.pardir))
 PATCH_PATH = os.path.join(CORE_PATH, "patches", "fiveintid", "keyreference.py")
 SUBSCRIBER_PATH = os.path.join(CORE_PATH, "subscribers", "intid.py")
+API_PATH = os.path.join(CORE_PATH, "api", "__init__.py")
 
 
 def load_module(name, path):
@@ -137,6 +138,7 @@ class TestPortalFactoryTransients(unittest.TestCase):
             "senaite_core_fiveintid_keyreference_under_test", PATCH_PATH)
         self.subscriber = load_module(
             "senaite_core_subscribers_intid_under_test", SUBSCRIBER_PATH)
+        self.api = load_module("senaite_core_api_under_test", API_PATH)
 
         # what `configure.zcml` does on startup
         klass = fi_keyreference.KeyReferenceToPersistent
@@ -321,6 +323,45 @@ class TestPortalFactoryTransients(unittest.TestCase):
         self.subscriber.drop_intid_for_temporary_object(
             content, self.added(content))
         self.assertEqual(self.intids.queryId(content), uid)
+
+    def test_api_delete_intid_ignores_transient(self):
+        """An object that cannot be referenced yet has no intid to drop.
+        The subscriber of five.intid for removed objects skips it as well
+        """
+        transient = self.new_transient()
+        fi_intid.removeIntIdSubscriber(transient, self.added(transient))
+        self.api.delete_intid(transient)
+        self.assertEqual(len(self.intids.ids), 0)
+        self.assertNotStored(transient)
+
+    def test_api_delete_intid_drops_intid_of_content(self):
+        content = self.new_content()
+        self.intids.register(content)
+        self.assertIsNotNone(self.intids.queryId(content))
+        self.api.delete_intid(content)
+        self.assertIsNone(self.intids.queryId(content))
+        self.assertEqual(len(self.intids.ids), 0)
+        self.assertEqual(len(self.intids.refs), 0)
+        # nothing to do when the object is not registered
+        self.api.delete_intid(content)
+
+    def test_api_add_intid_refuses_transient(self):
+        """A transient gets its intid when it is added to a folder of the
+        database. Until then it cannot be registered, as any other object
+        that cannot be referenced yet
+        """
+        transient = self.new_transient()
+        with self.assertRaises(NotYet):
+            self.api.add_intid(transient)
+        self.assertEqual(len(self.intids.ids), 0)
+        self.assertNotStored(transient)
+
+    def test_api_add_intid_registers_content(self):
+        content = self.new_content()
+        uid = self.api.add_intid(content)
+        self.assertIsNotNone(uid)
+        self.assertEqual(self.intids.queryId(content), uid)
+        self.assertEqual(self.api.add_intid(content), uid)
 
 
 def test_suite():

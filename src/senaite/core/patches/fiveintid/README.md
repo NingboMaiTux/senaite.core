@@ -51,9 +51,15 @@ subscribers of `five.intid` handle it and skip the object.
 
 ### Notes
 
-`senaite.core.subscribers.intid.drop_intid_for_temporary_object` does not ask
-for objects without an oid: the methods `register` and `unregister` of the
-intid utility do not handle `NotYet`.
+The methods `register` and `unregister` of the intid utility do not handle
+`NotYet`:
+
+- `senaite.core.subscribers.intid.drop_intid_for_temporary_object` does not
+  ask for objects without an oid
+- `senaite.core.api.delete_intid` skips the object, like the subscriber of
+  `five.intid` for removed objects does
+- `senaite.core.api.add_intid` raises `NotYet`, as it does for any other
+  object that cannot be referenced yet
 
 Objects that are already added to a connection are not affected, so that an
 intid registered for a transient by other means can still be dropped.

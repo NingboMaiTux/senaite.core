@@ -39,6 +39,7 @@ from zope.component.hooks import getSite
 from zope.intid.interfaces import IIntIds
 from zope.intid.interfaces import IntIdMissingError
 from zope.intid.interfaces import ObjectMissingError
+from zope.keyreference.interfaces import NotYet
 
 _marker = object()
 
@@ -126,6 +127,10 @@ def delete_intid(obj):
             intids.unregister(obj)
         except KeyError:
             # not registered with this utility
+            pass
+        except NotYet:
+            # the object cannot be referenced yet, e.g. a temporary object
+            # of portal_factory, and therefore cannot be registered either
             pass
 
 
