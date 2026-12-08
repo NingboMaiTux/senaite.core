@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<configure
+    xmlns="http://namespaces.zope.org/zope"
+    xmlns:monkey="http://namespaces.plone.org/monkey"
+    i18n_domain="senaite.core">
+
+  <!-- Patch `five.intid.keyreference.KeyReferenceToPersistent.__init__` -->
+  <monkey:patch
+      description="Do not add portal_factory transients to the ZODB
+                   connection when their intid is looked up"
+      class="five.intid.keyreference.KeyReferenceToPersistent"
+      original="__init__"
+      preserveOriginal="True"
+      replacement=".keyreference.init_key_reference"
+      />
+
+</configure>
