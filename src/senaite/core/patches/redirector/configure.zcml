@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<configure
+    xmlns="http://namespaces.zope.org/zope"
+    xmlns:monkey="http://namespaces.plone.org/monkey"
+    i18n_domain="senaite.core">
+
+  <!-- Patch `plone.app.redirector.storage.RedirectionStorage.add`
+
+       NOTE: `__setitem__` of the class keeps the original, see README.md -->
+  <monkey:patch
+      description="Do not record automatic redirects from the temporary
+                   IDs objects have until they are renamed after
+                   creation"
+      class="plone.app.redirector.storage.RedirectionStorage"
+      original="add"
+      preserveOriginal="True"
+      replacement=".storage.add"
+      />
+
+</configure>
