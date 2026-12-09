@@ -398,7 +398,7 @@ class ISampleRegistry(ISenaiteRegistry):
                     u"When disabled, the whole batch is created in a single "
                     u"transaction (legacy behaviour)."
         ),
-        default=False,
+        default=True,
         required=False,
     )
 
