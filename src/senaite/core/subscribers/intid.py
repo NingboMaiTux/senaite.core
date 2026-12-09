@@ -61,6 +61,12 @@ def drop_intid_for_temporary_object(obj, event):
         return
     if getattr(aq_base(parent), "meta_type", "") != "TempFolder":
         return
+    if getattr(aq_base(obj), "_p_oid", None) is None:
+        # The transient is not attached to a connection, so it cannot have
+        # an intid. Do not ask the utilities: they look the object up by a
+        # key reference, and building one adds the object to the connection,
+        # which gets the transient stored when the request is committed.
+        return
     for intids in getAllUtilitiesRegisteredFor(IIntIds):
         try:
             intids.unregister(obj)

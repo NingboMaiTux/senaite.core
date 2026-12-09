@@ -521,4 +521,10 @@ class AttachmentsView(BrowserView):
         The order should be in the same order like the rows of the attachment
         listing viewlet.
         """
-        return self.storage.get("order", [])
+        # NOTE: `self.storage` creates the storage if it does not exist, which
+        #       makes displaying the attachments of a context write to it
+        annotation = self.get_annotation()
+        storage = annotation.get(ATTACHMENTS_STORAGE)
+        if storage is None:
+            return []
+        return storage.get("order", [])
