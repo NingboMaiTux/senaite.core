@@ -8,5 +8,7 @@
   <include package=".cmfcore" />
   <include package=".cmfplone" />
   <include package=".dexterity" />
+  <include package=".fiveintid" />
+  <include package=".redirector" />
 
 </configure>
