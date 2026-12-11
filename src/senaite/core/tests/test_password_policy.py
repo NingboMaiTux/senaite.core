@@ -1064,8 +1064,13 @@ class TestPasswordPolicyWiring(unittest.TestCase):
         metadata = read_source(METADATA_XML)
         upgrade = read_source(UPGRADE_ZCML)
 
-        self.assertIn("<version>2747</version>", metadata)
+        # 改密规则的 step（2746 -> 2747）还在；之后再加的 step 会把版本号往上推，
+        # 所以版本号不写死，比的是「最后一个」：所有 step 里最大的 destination
         self.assertIn('destination="2747"', upgrade)
+        version = re.search(r"<version>(\d+)</version>", metadata).group(1)
+        destinations = [int(d) for d in
+                        re.findall(r'destination="(\d+)"', upgrade)]
+        self.assertEqual(int(version), max(destinations))
 
     def test_password_panel_applies_policy(self):
         """改密页要同时挂提示文案和校验"""
