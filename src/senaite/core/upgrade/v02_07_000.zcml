@@ -3,6 +3,20 @@
     xmlns:genericsetup="http://namespaces.zope.org/genericsetup">
 
   <genericsetup:upgradeStep
+      title="SENAITE.CORE 2.7.0: Commit each sample of the add form on its own"
+      description="Switch on `sample_add_form_commit_per_sample`. The legacy
+                   single-transaction path creates a whole batch in one long
+                   transaction that collides with other users' commits on the
+                   shared catalog indexes; after three publisher retries the
+                   request fails with HTTP 500 and the whole batch is lost.
+                   The record defaults to True for new sites; existing sites
+                   keep their stored value, so it is set here."
+      source="2747"
+      destination="2748"
+      handler=".v02_07_000.enable_sample_add_form_commit_per_sample"
+      profile="senaite.core:default"/>
+
+  <genericsetup:upgradeStep
       title="SENAITE.CORE 2.7.0: Add 'Password Policy' control panel configlet"
       description="Register the @@password-policy-controlpanel configlet, so
                    administrators can configure the minimum password length

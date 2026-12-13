@@ -64,7 +64,7 @@ from senaite.core.interfaces import IAfterCreateSampleHook
 from senaite.core.p3compat import cmp
 from senaite.core.permissions import TransitionMultiResults
 from senaite.core.registry import get_registry_record
-from ZODB.POSException import ConflictError
+from transaction.interfaces import TransientError
 from zope.annotation.interfaces import IAnnotations
 from zope.component import getAdapters
 from zope.component import queryAdapter
@@ -2206,14 +2206,17 @@ class ajaxAnalysisRequestAddView(AnalysisRequestAddView):
         Dispatches between two strategies based on the registry flag
         `sample_add_form_commit_per_sample`:
 
-        - When enabled (recommended for instances with many concurrent
-          users), each sample is created in its own ZODB transaction
-          with a per-sample retry-on-conflict and a second-pass retry
-          for the leftovers. Partial success is possible: already
-          committed samples remain durable even if later ones fail.
-        - When disabled (legacy behaviour, the default), the whole
-          batch is created in a single transaction using savepoints
-          for per-sample rollback on error.
+        - When enabled (the default), each sample is created in its own
+          ZODB transaction with a per-sample retry-on-conflict and a
+          second-pass retry for the leftovers. Partial success is
+          possible: already committed samples remain durable even if
+          later ones fail.
+        - When disabled (legacy behaviour), the whole batch is created
+          in a single transaction using savepoints for per-sample
+          rollback on error. Under concurrent use that transaction
+          collides with other commits on the shared catalog indexes and,
+          once the publisher's three retries are spent, the request
+          fails and none of the samples are created.
         """
         if get_registry_record("sample_add_form_commit_per_sample"):
             return self._create_samples_per_commit(records)
@@ -2386,9 +2389,13 @@ class ajaxAnalysisRequestAddView(AnalysisRequestAddView):
                                user, path_info):
         """Create a single sample, committing in its own transaction.
 
-        Retries on ZODB ConflictError with exponential backoff plus
-        jitter. Returns the created sample on success, or None if all
-        attempts were exhausted.
+        Retries on transient errors with exponential backoff plus
+        jitter: ZODB's ConflictError and its RelStorage variants (lock
+        and read conflicts at commit, cache/tid mismatches) and any other
+        `transaction.interfaces.TransientError`, the same errors the Zope
+        publisher retries a whole request on. Any other error propagates
+        on the first attempt. Returns the created sample on success, or
+        None if all attempts were exhausted.
         """
         for attempt in range(MAX_CREATE_ATTEMPTS):
             transaction.begin()
@@ -2401,15 +2408,16 @@ class ajaxAnalysisRequestAddView(AnalysisRequestAddView):
                     attachments=attachments, source=source)
                 transaction.commit()
                 return sample
-            except ConflictError as exc:
+            except TransientError as exc:
                 transaction.abort()
                 # ConflictError carries the contended oid and class
                 # name; logging both makes it possible to tell counter
                 # contention apart from container / catalog contention
                 # in production.
                 logger.warning(
-                    "ConflictError creating sample "
+                    "%s creating sample "
                     "(attempt %d/%d) on %s oid=%r: %s",
+                    exc.__class__.__name__,
                     attempt + 1, MAX_CREATE_ATTEMPTS,
                     getattr(exc, "class_name", "?"),
                     getattr(exc, "oid", None), exc)

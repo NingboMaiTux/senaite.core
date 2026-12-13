@@ -2596,3 +2596,37 @@ def fix_invalid_syndication_registry_record(tool):
     if is_invalid(record.value):
         logger.info("Clearing invalid value of %s: %r" % (name, record.value))
         record.value = ()
+
+
+@upgradestep(product, version)
+def enable_sample_add_form_commit_per_sample(tool):
+    """Switch on `sample_add_form_commit_per_sample`
+
+    With the flag off, the sample add form creates the whole batch in one
+    transaction. It writes the shared catalog indexes (uid_catalog, the
+    sample and analysis catalogs) for every sample and analysis it creates
+    and lasts several seconds, so under concurrent use it collides with
+    other users' commits. The publisher retries the whole batch three times
+    and then answers HTTP 500: none of the samples are created.
+
+    With the flag on, every sample is committed on its own and only that
+    sample is retried on conflict (see `create_samples` of the add form).
+
+    The record defaults to True for new sites. Existing sites keep their
+    stored value (False unless someone changed it), so set it here.
+    """
+    from plone.registry.interfaces import IRegistry
+    from zope.component import getUtility
+
+    name = ("senaite.core.registry.schema.ISampleRegistry."
+            "sample_add_form_commit_per_sample")
+    record = getUtility(IRegistry).records.get(name)
+    if record is None:
+        # created by the 2728 step, which re-imports the registry
+        logger.warning("Registry record {} not found [SKIP]".format(name))
+        return
+    if record.value:
+        logger.info("{} is already enabled [SKIP]".format(name))
+        return
+    record.value = True
+    logger.info("Enabled {}".format(name))

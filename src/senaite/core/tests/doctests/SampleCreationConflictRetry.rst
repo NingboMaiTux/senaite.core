@@ -4,13 +4,15 @@ Sample creation - Conflict retry
 The sample add form supports two creation strategies, selected by the
 registry flag `sample_add_form_commit_per_sample`:
 
-- **off (default)**: the whole batch is created in a single
-  transaction; the existing all-or-nothing semantics apply.
-- **on**: each sample is committed in its own transaction with a
-  per-sample retry on `ZODB.POSException.ConflictError`, plus a
-  second-pass retry at the end of the batch. Samples that ultimately
-  fail are reported back to the user with their column index and any
-  operator-supplied identifier.
+- **on (default)**: each sample is committed in its own transaction
+  with a per-sample retry on transient errors
+  (`ZODB.POSException.ConflictError` and anything else that is a
+  `transaction.interfaces.TransientError`), plus a second-pass retry at
+  the end of the batch. Samples that ultimately fail are reported back
+  to the user with their column index and any operator-supplied
+  identifier.
+- **off**: the whole batch is created in a single transaction; the
+  legacy all-or-nothing semantics apply.
 
 This doctest exercises the retry path without requiring a real
 multi-connection ZODB conflict. We stub both the view's `create_sample`
@@ -95,8 +97,14 @@ any identifying field:
 Toggle dispatch
 ...............
 
-With the flag off (default) `create_samples` calls the legacy
-single-transaction path; with it on, the per-commit path:
+The flag is on for a new site:
+
+    >>> from senaite.core.registry import get_registry_record
+    >>> get_registry_record("sample_add_form_commit_per_sample")
+    True
+
+With the flag off `create_samples` calls the legacy single-transaction
+path; with it on, the per-commit path:
 
     >>> calls = []
     >>> view._create_samples_per_commit = lambda r: calls.append("commit") or []
@@ -152,6 +160,49 @@ after `MAX_CREATE_ATTEMPTS` and return `None`:
     True
     >>> attempts["n"] == add2.MAX_CREATE_ATTEMPTS
     True
+
+Retry on other transient errors
+...............................
+
+The Zope publisher retries a whole request on any
+`transaction.interfaces.TransientError`, not only on `ConflictError`
+(RelStorage, for instance, raises `CacheConsistencyError`, which is
+transient but no `ConflictError`). The per-sample retry treats them the
+same way:
+
+    >>> from transaction.interfaces import TransientError
+    >>> class StaleCache(TransientError):
+    ...     pass
+    >>> attempts = {"n": 0}
+    >>> def flaky_cache(client, record, attachments=None, source=None):
+    ...     attempts["n"] += 1
+    ...     if attempts["n"] < 2:
+    ...         raise StaleCache("simulated cache inconsistency")
+    ...     return "sample-ok"
+    >>> view.create_sample = flaky_cache
+    >>> view._create_one_with_retry(
+    ...     None, {"ClientSampleID": "X"}, [], None,
+    ...     user=user, path_info="/test")
+    'sample-ok'
+    >>> attempts["n"]
+    2
+
+Any other error is not retried: it propagates on the first attempt, as
+before:
+
+    >>> attempts = {"n": 0}
+    >>> def broken_create(client, record, attachments=None, source=None):
+    ...     attempts["n"] += 1
+    ...     raise ValueError("no sample type")
+    >>> view.create_sample = broken_create
+    >>> view._create_one_with_retry(
+    ...     None, {"ClientSampleID": "X"}, [], None,
+    ...     user=user, path_info="/test")
+    Traceback (most recent call last):
+    ...
+    ValueError: no sample type
+    >>> attempts["n"]
+    1
 
 Failed-record reporting
 .......................
@@ -247,4 +298,4 @@ and in-flight cache so later tests run in a pristine environment:
     >>> add2.transaction = original_txn_module
     >>> add2.time = original_time_module
     >>> add2.MAX_CREATE_ATTEMPTS = original_max_attempts
-    >>> _ = set_registry_record("sample_add_form_commit_per_sample", False)
+    >>> _ = set_registry_record("sample_add_form_commit_per_sample", True)
