@@ -234,6 +234,15 @@ def after_verify(analysis):
         doActionFor(ws, "verify")
         ws.reindexObject()
 
+    # Write the sample in every verify, so that two transactions verifying
+    # different analyses of the same sample at the same time conflict and one
+    # of them is retried. Otherwise neither of them sees the other analysis as
+    # verified, both skip the promotion below and the sample is left in
+    # "to_be_verified" although all its analyses are verified. Submit does not
+    # need this, because it always reindexes the sample.
+    if IRequestAnalysis.providedBy(analysis):
+        analysis.getRequest()._p_changed = True
+
     # Promote transition to Analysis Request if Sample auto-verify is enabled
     if IRequestAnalysis.providedBy(analysis) and check_all_verified(analysis):
         setup = api.get_senaite_setup()

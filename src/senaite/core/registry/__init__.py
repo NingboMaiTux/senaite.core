@@ -22,9 +22,11 @@ from plone.registry.interfaces import IRegistry
 from senaite.core import logger
 from senaite.core.registry.schema import ISenaiteRegistry
 from senaite.core.interfaces import ISenaiteRegistryFactory
+from zope.annotation.interfaces import IAnnotations
 from zope.component import getUtility
 from zope.component import queryUtility
 from zope.dottedname.resolve import resolve
+from zope.globalrequest import getRequest
 from zope.schema._bootstrapinterfaces import WrongType
 
 
@@ -60,19 +62,74 @@ def get_registry_interfaces():
             yield interface
 
 
-def get_registry_record(name, default=None):
-    """Get SENAITE registry record
+# Request annotation key for the SENAITE registry interfaces found by the
+# first lookup in the current request
+_INTERFACES_CACHE_KEY = "senaite.core.registry.interfaces"
+
+
+def _request_annotations():
+    """Returns the annotations of the current request or None
     """
-    registry = get_registry()
-    for interface in get_registry_interfaces():
+    request = getRequest()
+    if request is None:
+        return None
+    return IAnnotations(request, None)
+
+
+def _cached_registry_interfaces():
+    """Returns the SENAITE registry interfaces, computed once per request
+
+    Finding the interfaces walks every record of the registry (well over a
+    thousand on a site with add-ons), while a single page can look up tens of
+    records. Outside of a request the interfaces are computed on every call.
+
+    :returns: tuple of (interfaces, from_cache)
+    """
+    annotations = _request_annotations()
+    if annotations is not None:
+        cached = annotations.get(_INTERFACES_CACHE_KEY)
+        if cached is not None:
+            return cached, True
+    interfaces = list(get_registry_interfaces())
+    if annotations is not None:
+        annotations[_INTERFACES_CACHE_KEY] = interfaces
+    return interfaces, False
+
+
+def _lookup_record(registry, interfaces, name):
+    """Returns a tuple of (found, value) for the record in the interfaces
+    """
+    for interface in interfaces:
         factory = queryUtility(ISenaiteRegistryFactory,
                                name=interface.__identifier__,
                                default=None)
         try:
             proxy = registry.forInterface(interface, factory=factory)
-            return getattr(proxy, name)
+            return True, getattr(proxy, name)
         except (AttributeError, KeyError):
             pass
+    return False, None
+
+
+def get_registry_record(name, default=None):
+    """Get SENAITE registry record
+    """
+    registry = get_registry()
+    interfaces, from_cache = _cached_registry_interfaces()
+    found, value = _lookup_record(registry, interfaces, name)
+    if found:
+        return value
+
+    if from_cache:
+        # Records might have been registered after the interfaces were cached
+        # in this request (e.g. while installing or upgrading a profile)
+        annotations = _request_annotations()
+        if annotations is not None:
+            annotations.pop(_INTERFACES_CACHE_KEY, None)
+        interfaces, from_cache = _cached_registry_interfaces()
+        found, value = _lookup_record(registry, interfaces, name)
+        if found:
+            return value
 
     interfaces = map(lambda i: i.__identifier__, get_registry_interfaces())
     logger.error("No registry record found for '{}' in interfaces '{}'. "
