@@ -22,6 +22,7 @@ import traceback
 
 from bika.lims import api
 from bika.lims import senaiteMessageFactory as _
+from bika.lims.adapters import widgetvisibility
 from plone.memoize import view as viewcache
 from plone.protect import PostOnly
 from Products.Archetypes.interfaces import IField as IATField
@@ -317,7 +318,7 @@ class ManageSampleFieldsView(BrowserView):
         :param field: Field object
         :returns: True if field is set to required, otherwise False
         """
-        return getattr(field, "required", False)
+        return widgetvisibility.is_field_required(self.context, field)
 
     def is_at_field(self, field):
         """Check if the field is an AT field

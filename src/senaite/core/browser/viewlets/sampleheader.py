@@ -22,6 +22,7 @@ from itertools import islice
 
 from bika.lims import api
 from bika.lims import senaiteMessageFactory as _
+from bika.lims.adapters import widgetvisibility
 from bika.lims.api.security import check_permission
 from bika.lims.api.security import get_roles
 from bika.lims.interfaces import IAnalysisRequestWithPartitions
@@ -37,6 +38,7 @@ from Products.Five.browser.pagetemplatefile import ViewPageTemplateFile
 from senaite.core.interfaces import IDataManager
 from zope import event
 from zope.component import queryAdapter
+from zope.i18n import translate
 from zope.schema.interfaces import IField as IDXField
 
 _fieldname_not_in_form = object()
@@ -98,6 +100,14 @@ class SampleHeaderViewlet(ViewletBase):
 
             # Validate the field values
             error = field.validate(value, self.context)
+
+            # Fields that are required depending on the sample (e.g. the
+            # "DateSampled" of a received sample) are not required in the
+            # shared field, so `field.validate` does not complain about them
+            if not error and not value and not field.required:
+                if self.is_field_required(field):
+                    error = self.get_required_error(field)
+
             if error:
                 errors.update({name: error})
 
@@ -117,6 +127,13 @@ class SampleHeaderViewlet(ViewletBase):
             # notify object edited event
             event.notify(ObjectEditedEvent(self.context))
             self.add_status_message(message, level="info")
+
+    def get_required_error(self, field):
+        """Returns the translated error message for a missing required value
+        """
+        label = translate(self.get_field_label(field), context=self.request)
+        msg = translate(_("Field '{}' is required"), context=self.request)
+        return msg.format(label)
 
     def get_configuration(self):
         """Return header configuration
@@ -295,10 +312,13 @@ class SampleHeaderViewlet(ViewletBase):
 
     def is_field_required(self, field, mode="edit"):
         """Check if the field is required
+
+        NOTE: Fields that depend on the sample (e.g. "DateSampled") are decided
+              for this sample only. The shared `field.required` is not reliable
         """
         if mode == "view":
             return False
-        return field.required
+        return widgetvisibility.is_field_required(self.context, field)
 
     def is_at_field(self, field):
         """Check if the field is an AT field

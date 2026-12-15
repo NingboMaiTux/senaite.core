@@ -34,6 +34,7 @@ from bika.lims import POINTS_OF_CAPTURE
 from bika.lims import api
 from bika.lims import bikaMessageFactory as _
 from bika.lims import logger
+from bika.lims.adapters import widgetvisibility
 from bika.lims.api.security import check_permission
 from bika.lims.decorators import returns_json
 from bika.lims.interfaces import IAddSampleConfirmation
@@ -593,6 +594,14 @@ class AnalysisRequestAddView(BrowserView):
 
         return True
 
+    def is_field_required(self, field):
+        """Check if the field is required for the sample that is being added
+
+        The schema fields are shared by all samples and threads: Never rely on
+        `field.required` for fields that depend on the sample or the setup
+        """
+        return widgetvisibility.is_field_required(self.get_ar(), field)
+
     def get_fields_with_visibility(self, visibility, mode="add"):
         """Return the AR fields with the current visibility
         """
@@ -868,8 +877,13 @@ class AnalysisRequestManageView(BrowserView):
     def get_field_visibility(self):
         return self.storage.get("visibility")
 
+    def is_field_required(self, field):
+        """Check if the field is required for the sample that is being added
+        """
+        return widgetvisibility.is_field_required(self.get_ar(), field)
+
     def is_field_visible(self, field):
-        if field.required:
+        if self.is_field_required(field):
             return True
         visibility = self.get_field_visibility()
         if visibility is None:
@@ -2006,7 +2020,8 @@ class ajaxAnalysisRequestAddView(AnalysisRequestAddView):
 
         # Get AR required fields (including extended fields)
         fields = self.get_ar_fields()
-        required_keys = [field.getName() for field in fields if field.required]
+        required_keys = [field.getName() for field in fields
+                         if self.is_field_required(field)]
 
         # extract records from request
         records = self.get_records()

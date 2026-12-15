@@ -20,6 +20,7 @@
 
 from bika.lims import api
 from bika.lims.interfaces import IATWidgetVisibility
+from bika.lims.interfaces import IAnalysisRequest
 from bika.lims.interfaces import IAnalysisRequestSecondary
 from bika.lims.interfaces import IBatch
 from bika.lims.interfaces import IClient
@@ -28,6 +29,50 @@ from bika.lims.utils import getHiddenAttributesForClass
 from zope.interface import implements
 
 _marker = []
+
+
+def is_date_sampled_required(context):
+    """Returns whether the field "DateSampled" is required for the sample
+
+    The decision is made for the given sample only and **never** stored in the
+    field: Archetypes fields belong to the class schema and are shared by all
+    samples (including the temporary one of the sample add form) and by all
+    the threads of the process. Setting `field.required` from here made the
+    outcome depend on the sample that had been rendered last by *any* thread,
+    e.g. the sample add form complained about a missing "Date Sampled" after
+    another user had just opened a received sample.
+
+    - a received sample always requires the date
+    - with sampling workflow, the date is set by the sampling transition
+    - otherwise the setting "Date Sampled required" of the setup applies
+
+    :param context: the sample (or the temporary sample of the add form)
+    :returns: True if the date is required for this sample
+    """
+    if IReceived.providedBy(context):
+        return True
+    if context.getSamplingWorkflowEnabled():
+        return False
+    setup = api.get_senaite_setup()
+    return bool(setup.getDateSampledRequired())
+
+
+def is_field_required(context, field):
+    """Returns whether the field is required for the given context
+
+    Read-only counterpart of `field.required` for the fields that are required
+    only under some conditions, see `is_date_sampled_required`. Use this
+    function instead of `field.required` wherever the outcome has to be right
+    for the object at hand, and never assign `field.required` for that.
+
+    :param context: the object the field belongs to
+    :param field: the field
+    :returns: True if the field is required for this object
+    """
+    is_sample = IAnalysisRequest.providedBy(context)
+    if is_sample and field.getName() == "DateSampled":
+        return is_date_sampled_required(context)
+    return bool(getattr(field, "required", False))
 
 
 class SenaiteATWidgetVisibility(object):
@@ -161,16 +206,11 @@ class SamplingFieldsVisibility(SenaiteATWidgetVisibility):
         sampling = self.context.getSamplingWorkflowEnabled()
 
         if field_name == "DateSampled":
-            if IReceived.providedBy(self.context):
-                # sample received already, field is required
-                field.required = True
-
-            elif not sampling:
-                # not received and no sampling, use setup's setting
-                setup = api.get_senaite_setup()
-                field.required = setup.getDateSampledRequired()
-
-            elif sampling and mode == "add":
+            # NOTE: Whether the field is required is **not** decided here,
+            #       because the field is shared by all samples and threads and
+            #       must not be modified, see `is_date_sampled_required`
+            received = IReceived.providedBy(self.context)
+            if sampling and mode == "add" and not received:
                 # sampling workflow enabled, don not display in add form
                 return "invisible"
 
