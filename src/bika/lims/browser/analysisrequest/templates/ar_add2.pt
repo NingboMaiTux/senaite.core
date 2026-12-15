@@ -405,7 +405,7 @@
             <tal:def define="widget python:field.widget;
                              fieldName python:field.getName();
                              fieldLabel python:view.context.translate(widget.Label(here));
-                             required python:bool(field.required);
+                             required python:view.is_field_required(field);
                              errors python:{};
                              mode python:'edit';">
               <tr class="ar-table-row"

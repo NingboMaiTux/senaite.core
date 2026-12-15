@@ -57,7 +57,7 @@
         <ul class="list-group mb-3" id="fieldlist">
           <tal:field tal:repeat="field python:view.get_fields_with_visibility('edit')">
             <tal:def define="fieldName python:field.getName();
-                             required python:field.required;
+                             required python:view.is_field_required(field);
                              widget python:field.widget;">
               <li class="list-group-item edit_field"
                   tal:define="fieldname python:field.getName()">
@@ -87,7 +87,7 @@
 
           <tal:field tal:repeat="field python:view.get_fields_with_visibility('hidden')">
             <tal:def define="fieldName python:field.getName();
-                             required python:field.required;
+                             required python:view.is_field_required(field);
                              widget python:field.widget;">
               <li class="list-group-item hidden_field"
                   tal:define="fieldname python:field.getName()">
